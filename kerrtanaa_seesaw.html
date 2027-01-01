@@ -1,0 +1,835 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mini Pastel Playground - Seesaw</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gl-matrix/2.8.1/gl-matrix-min.js"></script>
+
+<style>
+body {
+    margin:16px auto;
+    max-width:870px;
+    padding:0 12px;
+    font-family:Verdana,sans-serif;
+    font-size:11px;
+    color:#222;
+    background:#fff;
+}
+
+h1 {
+    font-size:18px;
+    margin:0 0 4px;
+}
+
+p {
+    margin:0 0 10px;
+    line-height:1.5;
+}
+
+canvas {
+    display:block;
+    width:100%;
+    height:488px;
+    border:1px solid #888;
+    background:#cfe4f2;
+    touch-action:none;
+    cursor:move;
+}
+
+.panel {
+    margin-top:8px;
+    overflow-x:auto;
+    border:1px solid #ccc;
+}
+
+table {
+    width:100%;
+    min-width:860px;
+    border-collapse:collapse;
+    white-space:nowrap;
+    background:#fff;
+}
+
+th,td {
+    border:1px solid #aaa;
+    padding:7px 8px;
+    text-align:left;
+    vertical-align:middle;
+}
+
+th {
+    background:#eee;
+    font-size:11px;
+}
+
+td:first-child,th:first-child {
+    min-width:100px;
+    font-weight:600;
+}
+
+td input[type=button] {
+    margin:2px 3px 2px 0;
+    padding:4px 7px;
+    font-size:10px;
+}
+
+input[type=range] {
+    width:85px;
+    vertical-align:middle;
+}
+
+.cam {
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 14px;
+    align-items:center;
+    border:none;
+}
+
+.cam label {
+    white-space:nowrap;
+}
+
+.status {
+    margin-top:8px;
+    font-size:10px;
+    color:#555;
+}
+
+.night canvas {
+    background:#1f2a44;
+}
+</style>
+</head>
+
+<body>
+
+<main>
+
+<h1>Mini Pastel Playground — Seesaw</h1>
+
+<p>
+BCM2133 WebGL individual contribution by KERRTANAA (CD26051).
+Select Camera mode to rotate the view, or Parent mode to rotate the Seesaw Parent on the X and Y axes.
+</p>
+
+<canvas id="glCanvas"></canvas>
+
+<div class="panel">
+<table>
+<thead>
+<tr>
+<th>Object</th>
+<th>Group member</th>
+<th>Parent control</th>
+<th>Parent speed</th>
+<th>Child control</th>
+<th>Child speed</th>
+<th>Colour control</th>
+<th>Parent rotation</th>
+</tr>
+</thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+
+<div class="panel cam">
+
+<label>
+Parent alpha
+<input type="range" id="alpha" min="0" max="10" value="10">
+<span id="alphaV">1.0</span>
+</label>
+
+<label>
+FOV
+<input type="range" id="fov" min="25" max="80" value="48">
+<span id="fovV">48</span>
+</label>
+
+<label>
+Camera tilt
+<input type="range" id="camx" min="15" max="80" value="53">
+<span id="camxV">53</span>
+</label>
+
+<label>
+Camera distance
+<input type="range" id="camz" min="5" max="20" step=".1" value="7.5">
+<span id="camzV">7.5</span>
+</label>
+
+<input type="button" id="dragModeBtn" value="Drag Mode: Camera">
+
+<input type="button" id="resetCam" value="Reset Camera">
+<input type="button" id="resetRot" value="Reset Camera Rotation">
+<input type="button" id="mode" value="Night Mode">
+
+</div>
+
+<p class="status" id="dragStatus">
+Testing: Parent mode + drag rotates the whole Parent assembly. Child movement is independent. Reset Parent restores its manual X/Y rotation.
+</p>
+
+</main>
+
+<script>
+"use strict";
+
+const $=id=>document.getElementById(id);
+
+// =====================================
+// GROUP MEMBER
+// =====================================
+
+const members=[
+    ["Seesaw","KERRTANAA","CD26051"]
+];
+
+members.forEach(([name,member,matric],i)=>{
+    $("rows").insertAdjacentHTML("beforeend",`
+    <tr>
+        <td>${name}</td>
+        <td>${member}<br>${matric}</td>
+
+        <td>
+            <input type="button" id="p${i}" value="Stop Parent">
+        </td>
+
+        <td>
+            <input type="range" id="ps${i}"
+            min=".2" max="3" step=".1" value="1">
+            <span id="pv${i}">1.0</span>
+        </td>
+
+        <td>
+            <input type="button" id="c${i}" value="Stop Child">
+        </td>
+
+        <td>
+            <input type="range" id="cs${i}"
+            min=".2" max="3" step=".1" value="1">
+            <span id="cv${i}">1.0</span>
+        </td>
+
+        <td>
+            <input type="button" id="colP${i}" value="Parent Colour">
+            <input type="button" id="colC${i}" value="Child Colour">
+        </td>
+
+        <td>
+            <input type="button" id="sel${i}" value="Select Parent">
+            <input type="button" id="rst${i}" value="Reset Parent">
+        </td>
+    </tr>
+    `);
+});
+
+// =====================================
+// WEBGL SETUP
+// =====================================
+
+const canvas=$("glCanvas");
+
+const gl=canvas.getContext("webgl",{
+    antialias:true,
+    premultipliedAlpha:false
+});
+
+if(!gl)throw Error("WebGL is unavailable.");
+
+const V=`
+attribute vec3 aPosition,aNormal;
+uniform mat4 uP,uM,uN;
+varying float vL;
+
+void main(){
+    gl_Position=uP*uM*vec4(aPosition,1.0);
+    vec3 n=normalize((uN*vec4(aNormal,0.0)).xyz);
+    vL=.66+.14*n.y+
+    .30*max(dot(n,normalize(vec3(-.4,.7,.6))),0.0);
+}`;
+
+const F=`
+precision mediump float;
+uniform vec4 uC;
+uniform float uD;
+varying float vL;
+
+void main(){
+    gl_FragColor=vec4(uC.rgb*vL*uD,uC.a);
+}`;
+
+function sh(t,s){
+    const x=gl.createShader(t);
+    gl.shaderSource(x,s);
+    gl.compileShader(x);
+
+    if(!gl.getShaderParameter(x,gl.COMPILE_STATUS)){
+        throw Error(gl.getShaderInfoLog(x));
+    }
+
+    return x;
+}
+
+const prog=gl.createProgram();
+
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,V));
+gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,F));
+
+gl.linkProgram(prog);
+
+if(!gl.getProgramParameter(prog,gl.LINK_STATUS)){
+    throw Error(gl.getProgramInfoLog(prog));
+}
+
+gl.useProgram(prog);
+
+const U=n=>gl.getUniformLocation(prog,n);
+
+const uP=U("uP");
+const uM=U("uM");
+const uN=U("uN");
+const uC=U("uC");
+const uD=U("uD");
+
+// =====================================
+// CUBE GEOMETRY
+// =====================================
+
+const pos=[];
+const nor=[];
+const ind=[];
+
+[
+    [0,0,1],
+    [0,0,-1],
+    [0,1,0],
+    [0,-1,0],
+    [1,0,0],
+    [-1,0,0]
+].forEach((n,f)=>{
+
+    const a=n[0]?[0,1,0]:[1,0,0];
+
+    const b=[
+        n[1]*a[2]-n[2]*a[1],
+        n[2]*a[0]-n[0]*a[2],
+        n[0]*a[1]-n[1]*a[0]
+    ];
+
+    for(const [s,t] of [
+        [-1,-1],[1,-1],[1,1],[-1,1]
+    ]){
+        for(let k=0;k<3;k++){
+            pos.push(n[k]+s*a[k]+t*b[k]);
+        }
+
+        nor.push(...n);
+    }
+
+    const o=f*4;
+    ind.push(o,o+1,o+2,o,o+2,o+3);
+});
+
+function attr(name,data){
+    const l=gl.getAttribLocation(prog,name);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+
+    gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array(data),
+        gl.STATIC_DRAW
+    );
+
+    gl.enableVertexAttribArray(l);
+    gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0);
+}
+
+attr("aPosition",pos);
+attr("aNormal",nor);
+
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+
+gl.bufferData(
+    gl.ELEMENT_ARRAY_BUFFER,
+    new Uint16Array(ind),
+    gl.STATIC_DRAW
+);
+
+gl.enable(gl.DEPTH_TEST);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+
+// =====================================
+// COLOURS
+// =====================================
+
+const rgb=h=>
+    [1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).concat(1);
+
+const C={};
+
+for(const [k,h] of Object.entries({
+    pink:"#cc5f6f",
+    yellow:"#dcae45",
+    orange:"#cf7b45",
+    blue:"#47799c",
+    cyan:"#7fadab",
+    dark:"#453652",
+    white:"#eeeae0",
+    glow:"#fff1a8"
+})){
+    C[k]=rgb(h);
+}
+
+// =====================================
+// SEESAW SETTINGS
+// =====================================
+
+const S=[{
+    pos:[0,0,0],
+    pa:0,
+    ca:0,
+    dragX:0,
+    dragY:0,
+    pr:true,
+    cr:true,
+    ps:1,
+    cs:1,
+    alt:false,
+    childAlt:false
+}];
+
+let fov=48;
+let cx=53;
+let cz=7.5;
+
+let rx=-.55;
+let ry=.65;
+
+let alpha=1;
+let glass=false;
+let night=false;
+
+// =====================================
+// MATRIX FUNCTIONS
+// =====================================
+
+function pivot(m,p,angle,axis){
+    const a=mat4.clone(m);
+
+    mat4.translate(a,a,p);
+    mat4["rotate"+axis](a,a,angle);
+    mat4.translate(a,a,[-p[0],-p[1],-p[2]]);
+
+    return a;
+}
+
+function objectBase(v,o,yaw=0){
+    const a=mat4.clone(v);
+
+    mat4.translate(a,a,o.pos);
+    mat4.rotateX(a,a,o.dragX);
+    mat4.rotateY(a,a,o.dragY+yaw);
+
+    return a;
+}
+
+const M=mat4.create();
+const N=mat4.create();
+
+// =====================================
+// CUBE DRAWING
+// =====================================
+
+function cube(
+    m,x,y,z,sx,sy,sz,col,
+    rz=0,rX=0,rY=0,a=1
+){
+    if((a<1)!==glass)return;
+
+    mat4.translate(M,m,[x,y,z]);
+
+    if(rY)mat4.rotateY(M,M,rY);
+    if(rz)mat4.rotateZ(M,M,rz);
+    if(rX)mat4.rotateX(M,M,rX);
+
+    mat4.scale(M,M,[sx,sy,sz]);
+
+    mat4.invert(N,M);
+    mat4.transpose(N,N);
+
+    gl.uniformMatrix4fv(uM,false,M);
+    gl.uniformMatrix4fv(uN,false,N);
+
+    gl.uniform1f(
+        uD,
+        !night?1:col===C.glow?1.25:.55
+    );
+
+    gl.uniform4f(
+        uC,
+        col[0],col[1],col[2],a
+    );
+
+    gl.drawElements(
+        gl.TRIANGLES,
+        36,
+        gl.UNSIGNED_SHORT,
+        0
+    );
+}
+
+// Parent transparency
+const par=(
+    m,x,y,z,sx,sy,sz,col,
+    rz=0,rX=0,rY=0
+)=>cube(m,x,y,z,sx,sy,sz,col,rz,rX,rY,alpha);
+
+// =====================================
+// SEESAW MODEL
+// =====================================
+
+function seesaw(o,v){
+
+    const b=objectBase(v,o);
+
+    // Main support base
+    cube(
+        b,0,.3,0,
+        .42,.38,.42,
+        C.blue
+    );
+
+    // Top support
+    cube(
+        b,0,.72,0,
+        .55,.1,.4,
+        C.cyan
+    );
+
+    // Parent animation
+    const p=pivot(
+        b,
+        [0,.92,0],
+        Math.sin(o.pa)*.3,
+        "Z"
+    );
+
+    // Seesaw beam
+    par(
+        p,0,.92,0,
+        1.85,.1,.25,
+        o.alt?C.orange:C.yellow
+    );
+
+    // Child animation
+    for(const x of [-1.4,1.4]){
+
+        const c=pivot(
+            p,
+            [x,1.02,0],
+            Math.sin(o.ca)*.1,
+            "Z"
+        );
+
+        // Seats
+        cube(
+            c,x,1.1,0,
+            .38,.08,.35,
+            o.childAlt?C.orange:C.pink
+        );
+
+        const h=x*.7;
+
+        // Handles
+        cube(
+            c,h,1.3,0,
+            .06,.28,.06,
+            o.childAlt?C.cyan:C.blue
+        );
+
+        cube(
+            c,h,1.57,0,
+            .06,.06,.28,
+            o.childAlt?C.cyan:C.blue
+        );
+    }
+}
+
+// =====================================
+// DRAW SCENE
+// =====================================
+
+function draw(){
+
+    const d=Math.min(devicePixelRatio||1,2);
+
+    const w=Math.round(canvas.clientWidth*d);
+    const h=Math.round(canvas.clientHeight*d);
+
+    if(canvas.width!==w||canvas.height!==h){
+        canvas.width=w;
+        canvas.height=h;
+    }
+
+    gl.viewport(0,0,w,h);
+
+    gl.clearColor(
+        night?.12:207/255,
+        night?.16:228/255,
+        night?.27:242/255,
+        1
+    );
+
+    gl.depthMask(true);
+
+    gl.clear(
+        gl.COLOR_BUFFER_BIT|
+        gl.DEPTH_BUFFER_BIT
+    );
+
+    const P=mat4.create();
+    const v=mat4.create();
+
+    const asp=w/h;
+
+    const fy=2*Math.atan(
+        Math.tan(fov*Math.PI/360)*
+        Math.max(1,1.5/asp)
+    );
+
+    mat4.perspective(P,fy,asp,.1,120);
+
+    gl.uniformMatrix4fv(uP,false,P);
+
+    mat4.translate(v,v,[0,-.5,-cz]);
+    mat4.rotateX(v,v,cx*Math.PI/180+rx);
+    mat4.rotateY(v,v,ry);
+
+    for(glass of [false,true]){
+        gl.depthMask(!glass);
+        seesaw(S[0],v);
+    }
+}
+
+// =====================================
+// ANIMATION
+// =====================================
+
+let last=0;
+
+function frame(t){
+
+    const k=last?Math.min((t-last)/1000,.05):0;
+
+    last=t;
+
+    S.forEach(o=>{
+        if(o.pr)o.pa+=k*o.ps;
+        if(o.cr)o.ca+=k*1.2*o.cs;
+    });
+
+    draw();
+
+    requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+
+// =====================================
+// CONTROLLERS
+// =====================================
+
+let selectedParent=0;
+let dragMode="camera";
+let drag=false;
+let mx=0;
+let my=0;
+
+S.forEach((o,i)=>{
+
+    const toggle=(id,key,label)=>{
+        $(id+i).onclick=e=>{
+            o[key]=!o[key];
+
+            e.target.value=
+                (o[key]?"Stop ":"Start ")+label;
+        };
+    };
+
+    toggle("p","pr","Parent");
+    toggle("c","cr","Child");
+
+    for(const [id,key,out] of [
+        ["ps","ps","pv"],
+        ["cs","cs","cv"]
+    ]){
+        $(id+i).oninput=e=>{
+            o[key]=+e.target.value;
+            $(out+i).textContent=o[key].toFixed(1);
+        };
+    }
+
+    $("colP"+i).onclick=e=>{
+        o.alt=!o.alt;
+        e.target.value=o.alt?"Revert Parent":"Parent Colour";
+    };
+
+    $("colC"+i).onclick=e=>{
+        o.childAlt=!o.childAlt;
+        e.target.value=o.childAlt?"Revert Child":"Child Colour";
+    };
+
+    $("sel"+i).onclick=()=>{
+        selectedParent=i;
+
+        S.forEach((item,j)=>{
+            $("sel"+j).value=
+                j===i?"Selected":"Select Parent";
+        });
+
+        dragMode="parent";
+        $("dragModeBtn").value="Drag Mode: Parent";
+
+        $("dragStatus").textContent=
+            "Testing: Parent mode + drag rotates the whole Parent assembly. Child movement is independent. Reset Parent restores its manual X/Y rotation.";
+    };
+
+    $("rst"+i).onclick=()=>{
+        o.dragX=0;
+        o.dragY=0;
+
+        $("dragStatus").textContent=
+            "Seesaw Parent rotation reset.";
+    };
+});
+
+// =====================================
+// DRAG MODE
+// =====================================
+
+$("dragModeBtn").onclick=()=>{
+    dragMode=
+        dragMode==="camera"?"parent":"camera";
+
+    $("dragModeBtn").value=
+        dragMode==="camera"
+        ?"Drag Mode: Camera"
+        :"Drag Mode: Parent";
+
+    $("dragStatus").textContent=
+        dragMode==="camera"
+        ?"Drag canvas to rotate the camera."
+        :"Testing: Parent mode + drag rotates the whole Parent assembly. Child movement is independent. Reset Parent restores its manual X/Y rotation.";
+};
+
+canvas.onpointerdown=e=>{
+    drag=true;
+    mx=e.clientX;
+    my=e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+};
+
+canvas.onpointermove=e=>{
+    if(!drag)return;
+
+    const dx=(e.clientX-mx)*.008;
+    const dy=(e.clientY-my)*.008;
+
+    if(dragMode==="parent"){
+
+        S[selectedParent].dragY+=dx;
+
+        S[selectedParent].dragX=Math.max(
+            -Math.PI,
+            Math.min(Math.PI,S[selectedParent].dragX+dy)
+        );
+
+    }else{
+
+        ry+=dx;
+
+        rx=Math.max(
+            -.85,
+            Math.min(.6,rx+dy)
+        );
+    }
+
+    mx=e.clientX;
+    my=e.clientY;
+};
+
+canvas.onpointerup=
+canvas.onpointercancel=()=>drag=false;
+
+// =====================================
+// SLIDERS
+// =====================================
+
+function range(id,fn,fmt=String){
+
+    $(id).oninput=e=>{
+        const v=+e.target.value;
+        fn(v);
+        $(id+"V").textContent=fmt(v);
+    };
+}
+
+range("alpha",v=>alpha=v/10,v=>(v/10).toFixed(1));
+range("fov",v=>fov=v);
+range("camx",v=>cx=v);
+range("camz",v=>cz=v,v=>v.toFixed(1));
+
+// =====================================
+// RESET CAMERA
+// =====================================
+
+$("resetCam").onclick=()=>{
+
+    for(const [id,v] of [
+        ["fov",48],
+        ["camx",53],
+        ["camz",7.5]
+    ]){
+        $(id).value=v;
+        $(id).oninput({target:$(id)});
+    }
+};
+
+// =====================================
+// DAY / NIGHT MODE
+// =====================================
+
+$("mode").onclick=e=>{
+
+    night=!night;
+
+    document.body.classList.toggle("night",night);
+
+    e.target.value=
+        night?"Day Mode":"Night Mode";
+};
+
+// =====================================
+// RESET CAMERA ROTATION
+// =====================================
+
+$("resetRot").onclick=()=>{
+
+    rx=-.55;
+    ry=.65;
+
+    $("dragStatus").textContent=
+        "Camera rotation reset.";
+};
+
+</script>
+
+</body>
+</html>
