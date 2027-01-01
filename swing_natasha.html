@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mini Pastel Playground - Swing</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gl-matrix/2.8.1/gl-matrix-min.js"></script>
+<style>
+body {
+    margin:16px auto;
+    max-width:1000px;
+    padding:0 12px;
+    font-family:Verdana,sans-serif;
+    font-size:13px;
+    color:#222;
+    background:#fff}
+
+h1 {
+    font-size:20px;
+    margin:0 0 4px}
+
+p {
+    margin:0 0 10px}
+
+canvas {
+    display:block;
+    width:100%;
+    height:580px;
+    border:1px solid #666;
+    background:#cfe4f2;
+    touch-action:none;
+    cursor:move}
+
+.panel {
+    margin-top:10px;
+    overflow-x:auto}
+
+table {
+    width:100%;
+    min-width:1120px;
+    border-collapse:collapse;
+    table-layout:auto;
+    white-space:nowrap;
+    background:#fff}
+
+th,td {
+    border:1px solid #aaa;
+    padding:7px 9px;
+    text-align:left;
+    vertical-align:middle}
+
+th {
+    background:#eee;
+    font-size:12px;
+    position:sticky;
+    top:0;
+    z-index:1}
+
+td:first-child, th:first-child {
+    min-width:112px;
+    font-weight:600}
+
+td:nth-child(2), th:nth-child(2) {
+    min-width:175px}
+
+td:nth-child(3), td:nth-child(5) {
+    min-width:92px}
+
+td:nth-child(4), td:nth-child(6) {
+    min-width:125px}
+
+td:nth-child(7), td:nth-child(8) {
+    min-width:190px}
+
+td input[type=button] {
+    margin:2px 3px 2px 0;
+    padding:4px 7px;
+    font-size:11px}
+
+.panel {
+    margin-top:10px;
+    overflow-x:auto;
+    border:1px solid #ccc}
+
+.panel table {
+    margin:0}
+
+input[type=range] {
+    width:110px;
+    vertical-align:middle}
+
+.cam {
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px 18px;
+    align-items:center}
+
+.night canvas {
+    background:#1f2a44}
+</style>
+</head>
+<body>
+<main>
+<h1>Mini Pastel Playground — Swing</h1>
+<p>Drag Mode selects Camera or Parent rotation. Choose Parent mode, then drag the canvas to rotate the Swing on X/Y.</p>
+<canvas id="glCanvas"></canvas>
+<div class="panel"><table>
+<thead><tr><th>Object</th><th>Group member</th><th>Parent control</th><th>Parent speed</th><th>Child control</th><th>Child speed</th><th>Colour control</th><th>Parent rotation</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<div class="panel cam">
+<label>Parent alpha <input type="range" id="alpha" min="0" max="10" value="10"> <span id="alphaV">1.0</span></label>
+<label>FOV <input type="range" id="fov" min="25" max="80" value="48"> <span id="fovV">48</span></label>
+<label>Camera tilt <input type="range" id="camx" min="15" max="80" value="53"> <span id="camxV">53</span></label>
+<label>Camera distance <input type="range" id="camz" min="20" max="48" value="34"> <span id="camzV">34</span></label>
+<input type="button" id="dragModeBtn" value="Drag Mode: Camera">
+<span id="dragStatus">Drag canvas to rotate camera.</span>
+<input type="button" id="resetCam" value="Reset Camera">
+<input type="button" id="resetRot" value="Reset Rotation">
+<input type="button" id="mode" value="Night Mode">
+</div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const members = [
+ ["Swing","NUR NATASHA SHAHIRA","CD26058"]
+];
+members.forEach(([name,member,matric],i)=>{
+ $("rows").insertAdjacentHTML("beforeend",`<tr><td>${name}</td>
+   <td>${member}<br>${matric}</td>
+   <td><input type="button" id="p${i}" value="Stop Parent"></td>
+   <td><input type="range" id="ps${i}" min=".2" max="3" step=".1" value="1"> <span id="pv${i}">1.0</span></td>
+   <td><input type="button" id="c${i}" value="Stop Child"></td>
+   <td><input type="range" id="cs${i}" min=".2" max="3" step=".1" value="1"> <span id="cv${i}">1.0</span></td>
+   <td><input type="button" id="colP${i}" value="Parent Colour">
+       <input type="button" id="colC${i}" value="Child Colour"></td>
+   <td><input type="button" id="sel${i}" value="Select Parent">
+       <input type="button" id="rst${i}" value="Reset Parent"></td></tr>`);
+});
+const canvas=$("glCanvas"),
+gl=canvas.getContext("webgl",{antialias:true,premultipliedAlpha:false});
+if(!gl)throw Error("WebGL is unavailable.");
+const V=`attribute vec3 aPosition,aNormal;uniform mat4 uP,uM,uN;varying float vL;
+void main(){gl_Position=uP*uM*vec4(aPosition,1.0);vec3 n=normalize((uN*vec4(aNormal,0.0)).xyz);
+vL=.66+.14*n.y+.30*max(dot(n,normalize(vec3(-.4,.7,.6))),0.0);}`;
+const F=`precision mediump float;uniform vec4 uC;uniform float uD;varying float vL;void main(){gl_FragColor=vec4(uC.rgb*vL*uD,uC.a);}`;
+function sh(t,s) {
+    const x=gl.createShader(t);
+    gl.shaderSource(x,s);
+    gl.compileShader(x);
+    if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(x));
+    return x;
+}
+const prog=gl.createProgram();
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,V));
+gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,F));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const U=n=>gl.getUniformLocation(prog,n),
+uP=U("uP"),
+uM=U("uM"),
+uN=U("uN"),
+uC=U("uC"),
+uD=U("uD");
+// Unit cube: 6 faces, 4 vertices each
+const pos=[],
+nor=[],
+ind=[];
+[[0,0,1],[0,0,-1],[0,1,0],[0,-1,0],[1,0,0],[-1,0,0]].forEach((n,f)=>{
+const a=n[0]?[0,1,0]:[1,0,0];
+const b=[n[1]*a[2]-n[2]*a[1],n[2]*a[0]-n[0]*a[2],n[0]*a[1]-n[1]*a[0]];
+for(const [s,t] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+for(let k=0;k<3;k++)pos.push(n[k]+s*a[k]+t*b[k]);
+nor.push(...n);
+}
+const o=f*4;ind.push(o,o+1,o+2,o,o+2,o+3);
+});
+function attr(name,data) {
+    const l=gl.getAttribLocation(prog,name);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(l);
+    gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0);
+}
+attr("aPosition",pos);
+attr("aNormal",nor);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(ind),gl.STATIC_DRAW);
+gl.enable(gl.DEPTH_TEST);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).concat(1);
+const C= {
+};
+for(const [k,h] of Object.entries({plum:"#8d7b95",plum2:"#9a89a2",path:"#d9c9a3",grass:"#86ab63",green:"#4f7d4a",leaf:"#6f9a55",brown:"#8a6244",pink:"#cc5f6f",pink2:"#dc9aa0",yellow:"#dcae45",orange:"#cf7b45",blue:"#47799c",cyan:"#7fadab",white:"#eeeae0",dark:"#453652",glow:"#fff1a8"}))C[k]=rgb(h);
+const S=[[0,0,0]].map(p=>({
+    pos:p,pa:0,ca:0,dragX:0,dragY:0,
+    pr:true,cr:true,ps:1,cs:1,alt:false,childAlt:false
+}));
+let fov=48,
+cx=53,
+cz=34,
+rx=-.55,
+ry=.65,
+alpha=1,
+glass=false,
+night=false;
+// Child matrix = copy of parent, rotated about a pivot
+function pivot(m,p,angle,axis) {
+    const a=mat4.clone(m);
+    mat4.translate(a,a,p);
+    mat4["rotate"+axis](a,a,angle);
+    mat4.translate(a,a,[-p[0],-p[1],-p[2]]);
+    return a;
+}
+function move(m,p,yaw=0) {
+    const a=mat4.clone(m);
+    mat4.translate(a,a,p);
+    mat4.rotateY(a,a,yaw);
+    return a;
+}
+// Apply manual Parent X/Y rotation to one ride only.
+function objectBase(v,o,yaw=0) {
+    const a=mat4.clone(v);
+    mat4.translate(a,a,o.pos);
+    mat4.rotateX(a,a,o.dragX);
+    mat4.rotateY(a,a,o.dragY+yaw);
+    return a;
+}
+const M=mat4.create(),
+N=mat4.create();
+// Opaque cubes draw in the first pass, see-through cubes in the second
+function cube(m,x,y,z,sx,sy,sz,col,rz=0,rX=0,rY=0,a=1) {
+    if((a<1)!==glass)return;
+    mat4.translate(M,m,[x,y,z]);
+    if(rY)mat4.rotateY(M,M,rY);
+    if(rz)mat4.rotateZ(M,M,rz);
+    if(rX)mat4.rotateX(M,M,rX);
+    mat4.scale(M,M,[sx,sy,sz]);
+    mat4.invert(N,M);
+    mat4.transpose(N,N);
+    gl.uniformMatrix4fv(uM,false,M);
+    gl.uniformMatrix4fv(uN,false,N);
+    gl.uniform1f(uD,!night?1:col===C.glow?1.25:.55);
+    gl.uniform4f(uC,col[0],col[1],col[2],a);
+    gl.drawElements(gl.TRIANGLES,36,gl.UNSIGNED_SHORT,0);
+}
+// Parent parts follow the alpha slider
+const par=(m,x,y,z,sx,sy,sz,col,rz=0,rX=0,rY=0)=>cube(m,x,y,z,sx,sy,sz,col,rz,rX,rY,alpha);
+// Round disc built from 8 rotated slabs (tiny height offsets avoid flicker)
+function disc(v,y,R,h,col) {
+    for(let k=0;k<8;k++)cube(v,0,y+k*.001,0,R,h,R*.199,col,0,0,k*Math.PI/8);
+}
+function decor(v) {
+    disc(v,-.45,9,.22,C.grass);
+    disc(v,-1,7.6,.34,C.brown);
+    disc(v,-1.7,5,.38,C.brown);
+    disc(v,-.21,3,.03,C.path);
+    // stepping stones from the centre to each ride
+    for(const [x,z] of [[0,-3.3],[0,3.3],[3.3,0],[-3.3,0]])cube(v,x,-.2,z,.4,.05,.4,C.path,0,0,Math.PI/4);
+    // fence posts around the edge
+    for(let k=0;k<32;k++) {
+        const a=k*Math.PI/16,
+        x=Math.cos(a)*8.4,
+        z=Math.sin(a)*8.4;
+        cube(v,x,.15,z,.1,.4,.1,k%2?C.white:C.pink2);
+    }
+    // pine trees
+    for(const a of [.6,2.3,3.8,4.3,5.5]) {
+        const x=Math.cos(a)*7.3,
+        z=Math.sin(a)*7.3;
+        cube(v,x,.2,z,.18,.45,.18,C.brown);
+        [.8,.55,.3].forEach((w,k)=>cube(v,x,.85+k*.6,z,w,.3,w,k%2?C.leaf:C.green,0,0,k*.5));
+    }
+    // lamps glow at night
+    for(const [x,z] of [[3.4,-3.4],[-3.4,-3.4],[3.4,3.4],[-3.4,3.4]]) {
+        cube(v,x,.6,z,.08,.85,.08,C.dark);
+        cube(v,x,1.65,z,.24,.24,.24,C.glow);
+    }
+    // bobbing balloons
+    [[-6.5,-3.5,C.pink],[6.3,3.6,C.blue],[-4,5.8,C.yellow]].forEach(([x,z,c],k)=>{
+    const y=3+Math.sin(last/700+k*2)*.3;
+    cube(v,x,y/2,z,.015,y/2,.015,C.dark);
+    cube(v,x,y+.4,z,.38,.48,.38,c,0,0,.6);
+    });
+    // slide on the left side
+    const q=move(v,[0,0,-2.3]);
+    for(const x of [-5.95,-4.95])for(const z of [1.5,2.2])cube(q,x,.65,z,.08,.75,.08,C.blue);
+    for(let y=.2;y<1.3;y+=.35)cube(q,-5.45,y,1.45,.5,.05,.05,C.orange);
+    cube(q,-5.45,1.35,1.85,.6,.08,.45,C.yellow);
+    cube(q,-5.45,.67,3.3,.5,.07,1.23,C.pink,0,.57);
+}
+// MEMBER: NUR NATASHA SHAHIRA
+// OBJECT: SWING
+// Parent = ropes (swing front/back), Child = seat tilt
+function swing(o,v) {
+    const f=objectBase(v,o);
+    for(const x of [-1.35,1.35])for(const s of [1,-1])
+        par(f,x,1.52,s*.45,.11,1.6,.11,o.alt?C.orange:C.yellow,0,-s*.287);
+    par(f,0,3.05,0,1.5,.13,.14,o.alt?C.orange:C.yellow);
+    const p=pivot(f,[0,3,0],Math.sin(o.pa)*.42,"X");
+    for(const x of [-.45,.45])par(p,x,1.8,0,.04,1.2,.04,o.alt?C.orange:C.dark);
+    const c=pivot(p,[0,.6,0],Math.sin(o.ca)*.15,"X");
+    cube(c,0,.6,0,.55,.1,.3,o.childAlt?C.cyan:C.pink);
+}
+// MEMBER: KERRTANAA
+// OBJECT: SEESAW
+// Parent = beam, Child = seats and handles
+function seesaw(o,v) {
+    const b=objectBase(v,o);
+    cube(b,0,.3,0,.42,.38,.42,C.blue);
+    cube(b,0,.72,0,.55,.1,.4,C.cyan);
+    const p=pivot(b,[0,.92,0],Math.sin(o.pa)*.3,"Z");
+    par(p,0,.92,0,1.85,.1,.25,o.alt?C.orange:C.yellow);
+    for(const x of [-1.4,1.4]) {
+        const c=pivot(p,[x,1.02,0],Math.sin(o.ca)*.1,"Z");
+        cube(c,x,1.1,0,.38,.08,.35,o.childAlt?C.orange:C.pink);
+        const h=x*.7;
+        cube(c,h,1.3,0,.06,.28,.06,o.childAlt?C.cyan:C.blue);
+        cube(c,h,1.57,0,.06,.06,.28,o.childAlt?C.cyan:C.blue);
+    }
+}
+// MEMBER: NUR AINA INSYIRAH
+// OBJECT: MERRY-GO-ROUND
+// Parent = platform, Child = top wheel
+function merry(o,v) {
+    const p=objectBase(v,o,o.pa),
+    col=o.alt?C.orange:C.pink;
+    par(p,0,.25,0,1.45,.15,1.45,col);
+    par(p,0,.25,0,1.45,.14,1.45,col,0,0,Math.PI/4);
+    par(p,0,.95,0,.12,.72,.12,o.alt?C.orange:C.cyan);
+    for(let k=0;k<4;k++) {
+        const a=k*Math.PI/2;
+        par(p,Math.cos(a)*1.1,.9,Math.sin(a)*1.1,.07,.55,.07,o.alt?C.orange:(k%2?C.yellow:C.blue));
+    }
+    const c=move(p,[0,1.72,0],o.ca);
+    cube(c,0,0,0,1,.07,.07,o.childAlt?C.orange:C.yellow);
+    cube(c,0,0,0,.07,.07,1,o.childAlt?C.orange:C.yellow);
+    for(const s of [-.9,.9]) {
+        cube(c,s,-.2,0,.08,.22,.08,o.childAlt?C.cyan:C.blue);
+        cube(c,0,-.2,s,.08,.22,.08,o.childAlt?C.cyan:C.blue);
+    }
+}
+// MEMBER: INTAN AFRINA CD26074
+// OBJECT: SPRING RIDER 
+// Parent = body on a spring that really stretches, Child = head
+function spring(o,v) {
+    const p=objectBase(v,o),
+    b=Math.sin(o.pa*2)*.2,
+    n=48,
+    turns=4,
+    r=.28,
+    h=1.1+b;
+    cube(p,0,.08,0,.68,.12,.68,C.pink2);
+    const pt=i=>{
+        const a=i/n*turns*2*Math.PI;
+        return[r*Math.cos(a),.2+i/n*h,r*Math.sin(a)];
+    };
+    for(let i=0;i<n;i++) {
+        const s=pt(i),
+        e=pt(i+1),
+        dx=e[0]-s[0],
+        dy=e[1]-s[1],
+        dz=e[2]-s[2];
+        par(p,(s[0]+e[0])/2,(s[1]+e[1])/2,(s[2]+e[2])/2,Math.hypot(dx,dy,dz)/2+.02,.04,.04,o.alt?C.orange:C.blue,
+        Math.atan2(dy,Math.hypot(dx,dz)),0,Math.atan2(-dz,dx));
+    }
+    const body=pivot(move(p,[0,.2+h,0]),[0,0,0],Math.sin(o.pa)*.12,"Z");
+    par(body,0,.38,0,.82,.36,.38,o.alt?C.orange:C.yellow);
+    par(body,-.05,.8,0,.45,.08,.34,o.alt?C.orange:C.blue);
+    for(const z of [-.45,.45])par(body,-.3,.1,z,.12,.28,.08,o.alt?C.orange:C.orange);
+    const c=pivot(body,[.7,.6,0],Math.sin(o.ca)*.22,"Z");
+    cube(c,.9,.8,0,.34,.32,.3,o.childAlt?C.cyan:C.pink);
+    cube(c,1.24,.7,0,.18,.13,.2,o.childAlt?C.orange:C.orange);
+    for(const z of [-.18,.18]) {
+        cube(c,.86,1.25,z,.08,.2,.08,o.childAlt?C.cyan:C.pink);
+        cube(c,1.25,.93,z,.03,.05,.05,C.dark);
+    }
+}
+// ===== SKY ANIMATION: day = sun, rainbow, clouds / night = moon, stars =====
+const RAINBOW=["#e0565b","#ee944a","#f2d14e","#6fb566","#5b8fd0"].map(rgb);
+const SUN=rgb("#ffc933");
+
+function sky() {
+    const t=last/1000;
+    // fixed to the screen, so it stays in the sky when the scene is rotated
+    const s=move(mat4.create(),[0,0,-60]);
+
+    if(!night) {
+        // sun with spinning rays
+        cube(s,-28,18,0,2.4,2.4,.3,SUN);
+        cube(s,-28,18,.05,2.4,2.4,.3,SUN,Math.PI/4);
+        for(let k=0;k<8;k++) {
+            const a=t*.5+k*Math.PI/4, r=4.6+Math.sin(t*3)*.3;
+            cube(s,-28+Math.cos(a)*r,18+Math.sin(a)*r,0,.8,.22,.2,SUN,a);
+        }
+        // rainbow that floats gently
+        RAINBOW.forEach((col,j)=>{
+            const R=15-j*.9, y=5+Math.sin(t)*.4;
+            for(let i=0;i<=28;i++) {
+                const a=i*Math.PI/28;
+                cube(s,18+Math.cos(a)*R,y+Math.sin(a)*R,-2,R*.063,.46,.2,col,a+Math.PI/2);
+            }
+        });
+        // drifting clouds
+        for(let k=0;k<3;k++) {
+            const x=(t*1.5+k*30)%90-45, y=14+k*3;
+            cube(s,x,y,1,3,.9,.4,C.white);
+            cube(s,x-.8,y+1,1.05,1.4,.9,.4,C.white);
+            cube(s,x+1.2,y+.7,1.1,1.1,.7,.4,C.white);
+        }
+    } else {
+        // moon with craters
+        const my=17+Math.sin(t*.8)*.6;
+        for(let k=0;k<8;k++)cube(s,-26,my,k*.01,3,.6,.3,C.glow,k*Math.PI/8);
+        cube(s,-27,my+.8,.5,.6,.6,.1,C.white,.4);
+        cube(s,-25,my-1,.5,.45,.45,.1,C.white,.2);
+        // twinkling stars
+        for(let k=0;k<45;k++) {
+            const x=(k*37)%83-41, y=4+(k*17)%22;
+            const r=.18+.1*Math.sin(t*3+k);
+            cube(s,x,y,-3,r,r,.1,C.glow,Math.PI/4);
+        }
+        // shooting star every 4 seconds
+        const p=(t%4)/4;
+        if(p<.3)cube(s,30-p*150,24-p*40,-1,1.8,.1,.1,C.glow,.26);
+    }
+}
+function draw() {
+    const d=Math.min(devicePixelRatio||1,2),
+    w=Math.round(canvas.clientWidth*d),
+    h=Math.round(canvas.clientHeight*d);
+    if(canvas.width!==w||canvas.height!==h) {
+        canvas.width=w;
+        canvas.height=h;
+    }
+    gl.viewport(0,0,w,h);
+    gl.clearColor(0,0,0,0);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const P=mat4.create(),
+    v=mat4.create(),
+    asp=w/h;
+    // widen vertical FOV on narrow screens so the scene is not cut off
+    const fy=2*Math.atan(Math.tan(fov*Math.PI/360)*Math.max(1,1.5/asp));
+    mat4.perspective(P,fy,asp,.1,120);
+    gl.uniformMatrix4fv(uP,false,P);
+    mat4.translate(v,v,[0,-.5,-cz]);
+    mat4.rotateX(v,v,cx*Math.PI/180+rx);
+    mat4.rotateY(v,v,ry);
+    for(glass of [false,true]) {
+        gl.depthMask(!glass);
+        swing(S[0],v);
+    }
+}
+let last=0;
+function frame(t) {
+    const k=last?Math.min((t-last)/1000,.05):0;
+    last=t;
+    // same speed on any screen
+    S.forEach(o=>{if(o.pr)o.pa+=k*o.ps;if(o.cr)o.ca+=k*1.2*o.cs;});
+    draw();
+    requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+let selectedParent=0,
+dragMode="camera",
+drag=false,
+mx=0,
+my=0;
+
+S.forEach((o,i)=>{
+    const toggle=(id,key,label)=>$(id+i).onclick=e=>{
+        o[key]=!o[key];
+        e.target.value=(o[key]?"Stop ":"Start ")+label;
+    };
+    toggle("p","pr","Parent");
+    toggle("c","cr","Child");
+
+    for(const [id,key,out] of [["ps","ps","pv"],["cs","cs","cv"]])
+        $(id+i).oninput=e=>{
+            o[key]=+e.target.value;
+            $(out+i).textContent=o[key].toFixed(1);
+        };
+
+    $("colP"+i).onclick=e=>{
+        o.alt=!o.alt;
+        e.target.value=o.alt?"Revert Parent":"Parent Colour";
+    };
+    $("colC"+i).onclick=e=>{
+        o.childAlt=!o.childAlt;
+        e.target.value=o.childAlt?"Revert Child":"Child Colour";
+    };
+    $("sel"+i).onclick=()=>{
+        selectedParent=i;
+        S.forEach((item,j)=>$("sel"+j).value=j===i?"Selected":"Select Parent");
+        dragMode="parent";
+        $("dragModeBtn").value="Drag Mode: Parent";
+        $("dragStatus").textContent="Drag canvas to rotate "+members[i][0]+" Parent.";
+    };
+    $("rst"+i).onclick=()=>{
+        o.dragX=0;
+        o.dragY=0;
+        $("dragStatus").textContent=members[i][0]+" Parent rotation reset.";
+    };
+});
+
+$("dragModeBtn").onclick=()=>{
+    dragMode=dragMode==="camera"?"parent":"camera";
+    $("dragModeBtn").value=dragMode==="camera"?"Drag Mode: Camera":"Drag Mode: Parent";
+    $("dragStatus").textContent=dragMode==="camera"
+        ?"Drag canvas to rotate camera."
+        :"Drag canvas to rotate "+members[selectedParent][0]+" Parent.";
+};
+
+canvas.onpointerdown=e=>{
+    drag=true;
+    mx=e.clientX;
+    my=e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{
+    if(!drag)return;
+    const dx=(e.clientX-mx)*.008,
+    dy=(e.clientY-my)*.008;
+    if(dragMode==="parent") {
+        S[selectedParent].dragY+=dx;
+        S[selectedParent].dragX=Math.max(-Math.PI,Math.min(Math.PI,S[selectedParent].dragX+dy));
+    } else {
+        ry+=dx;
+        rx=Math.max(-.85,Math.min(.6,rx+dy));
+    }
+    mx=e.clientX;
+    my=e.clientY;
+};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=false;
+
+function range(id,fn,fmt=String) {
+    $(id).oninput=e=> {
+        const v=+e.target.value;
+        fn(v);
+        $(id+"V").textContent=fmt(v);
+    };
+}
+range("alpha",v=>alpha=v/10,v=>(v/10).toFixed(1));
+range("fov",v=>fov=v);
+range("camx",v=>cx=v);
+range("camz",v=>cz=v);
+$("resetCam").onclick=()=> {
+    for(const [id,v] of [["fov",48],["camx",53],["camz",34]]) {
+        $(id).value=v;
+        $(id).oninput({target:$(id)});
+    }
+};
+$("mode").onclick=e=> {
+    night=!night;
+    document.body.classList.toggle("night",night);
+    e.target.value=night?"Day Mode":"Night Mode";
+};
+$("resetRot").onclick=()=> {
+    rx=-.55;
+    ry=.65;
+    $("dragStatus").textContent="Camera rotation reset.";
+};
+
+
+</script>
+</body>
+</html>
